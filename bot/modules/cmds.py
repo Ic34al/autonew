@@ -3329,11 +3329,22 @@ async def run_selected_retry(client, status, target_date, queue):
         upload_mode = await db.get_upload_mode()
         required_qualities = ("480", "720", "1080") if upload_mode == "low_end" else tuple(Var.QUALS)
         completed, failed = 0, []
+
+        async def safe_edit_retry_status(text):
+            try:
+                await status.edit_text(text)
+            except Exception as edit_error:
+                # Telegram returns MESSAGE_NOT_MODIFIED when the retry status
+                # already contains this exact text. Treat it as an idempotent
+                # success so a harmless status refresh cannot fail /retry.
+                if "MESSAGE_NOT_MODIFIED" not in str(edit_error).upper():
+                    raise
+
         for index, (title, link) in enumerate(queue, start=1):
             if cancel_event.is_set():
                 raise asyncio.CancelledError()
             try:
-                await status.edit_text(
+                await safe_edit_retry_status(
                     f"<b>Retrying {index}/{len(queue)}</b>\n"
                     f"<code>{title}</code>\n"
                     f"<i>Reusing saved quality checkpoints...</i>"
@@ -3401,7 +3412,7 @@ async def run_selected_retry(client, status, target_date, queue):
             summary += "\n\n<b>Failed items and reasons:</b>\n" + "\n".join(
                 f"• <code>{title[:90]}</code> — {reason[:220]}" for title, reason in failed[:8]
             )
-        await status.edit_text(summary)
+        await safe_edit_retry_status(summary)
     except asyncio.CancelledError:
         try:
             await status.edit_text("<b>Previous retry cancelled. Its remaining queue will not be started.</b>")
