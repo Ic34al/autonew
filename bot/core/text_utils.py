@@ -563,8 +563,12 @@ class MangaLister:
 
 async def get_anilist_titles_from_cleaned(name: str) -> list:
     try:
-        lister = MangaLister(name, datetime.now().year)
-        data = await lister.get_mangadata()
+        # This helper is used for anime-title alias expansion. The previous
+        # MangaLister call queried the Manga catalogue, so anime aliases were
+        # always missing and scheduled Japanese/romanized title matching could
+        # never recover the correct English AniList title.
+        lister = AniLister(name, datetime.now().year)
+        data = await lister.get_anidata()
         if not data:
             return []
         titles = set()
@@ -622,6 +626,18 @@ def _anime_title_match_score(query, media):
         if wanted == candidate_norm:
             return 1.0
         candidate_tokens = set(candidate_norm.split())
+
+        # AniList often returns the complete official title while SubsPlease
+        # uses a shortened but distinctive prefix (for example, "Yowaki Max").
+        # Dice overlap penalizes that valid prefix in proportion to the longer
+        # official title and can produce scores around 0.29. Accept a complete
+        # multi-token query contained in an official title/synonym, but do not
+        # use this shortcut for one-word or generic queries.
+        if len(wanted_tokens) >= 2 and wanted_tokens.issubset(candidate_tokens):
+            return 0.90
+        if len(wanted) >= 6 and wanted in candidate_norm:
+            return 0.90
+
         overlap = (
             2 * len(wanted_tokens & candidate_tokens)
             / max(1, len(wanted_tokens) + len(candidate_tokens))
