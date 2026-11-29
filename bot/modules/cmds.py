@@ -9,7 +9,7 @@ from pyrogram import filters, Client
 from pyrogram.types import Message
 import subprocess
 from bot import bot, bot_loop, Var, ani_cache
-from bot.core.auto_animes import get_animes, process_manga_chapter, process_batch_anime, send_sticker_to_channel, build_anime_soul_poster, build_main_channel_announcement_caption, build_anime_watch_markup, get_or_create_anime_channel, resolve_upload_destination, AUTO_UPLOAD_PRIORITY_LOCK, AUTO_UPLOAD_PRIORITY_PENDING, MANUAL_SEARCH_HOLD
+from bot.core.auto_animes import get_animes, process_manga_chapter, process_batch_anime, send_sticker_to_channel, build_anime_soul_poster, build_main_channel_announcement_caption, build_anime_watch_markup, get_or_create_anime_channel, resolve_upload_destination, extract_release_episode, extract_base_anime_name, normalize_anime_name_for_search, clean_anime_title, AUTO_UPLOAD_PRIORITY_LOCK, AUTO_UPLOAD_PRIORITY_PENDING, MANUAL_SEARCH_HOLD
 from bot.core.text_utils import TextEditor
 from bot.core.database import db
 from bot.core.func_utils import decode, is_fsubbed, get_fsubs, editMessage, sendMessage, new_task, convertTime, getfeed, getfeeds, encode, get_message_id, get_messages 
@@ -3232,8 +3232,32 @@ async def run_retry_for_date(client, status, target_date, anime_filter=None):
                 ep_no = info.pdata.get("episode_number")
                 if isinstance(ep_no, list):
                     ep_no = ep_no[0] if ep_no else None
-                if ani_id is None or ep_no is None:
+                # AniList search results can omit episode_number for sequel RSS
+                # titles. The release filename is authoritative for the episode.
+                if ep_no is None:
+                    ep_no = extract_release_episode(title)
+                if ep_no is None:
                     continue
+                ep_no = str(int(ep_no))
+
+                # Match get_animes() identity fallback exactly when AniList cannot
+                # resolve a transliterated/alternate title. This prevents /retry
+                # from failing inspection or looking under a different DB key.
+                if not ani_id:
+                    season_match = re.search(
+                        r"\bS\s*0*(\d{1,2})\s*(?:E|[-._ ])",
+                        str(title),
+                        re.IGNORECASE,
+                    )
+                    season_key = (
+                        f"S{int(season_match.group(1)):02d}"
+                        if season_match else "S00"
+                    )
+                    title_key = normalize_anime_name_for_search(
+                        extract_base_anime_name(clean_anime_title(title))
+                    ) or "unknown-anime"
+                    ani_id = f"manual:{title_key}:{season_key}"
+
                 saved = await db.getAnime(ani_id)
                 episode_data = saved.get(str(ep_no), {}) if isinstance(saved, dict) else {}
                 if not isinstance(episode_data, dict):
@@ -3247,7 +3271,18 @@ async def run_retry_for_date(client, status, target_date, anime_filter=None):
                     if retry_channel == int(Var.MAIN_CHANNEL)
                     else bool(await db.getAnimeDestinationPost(ani_id, str(ep_no), retry_channel))
                 )
-                if all(episode_data.get(q) for q in required_qualities) and has_post:
+                has_main_post = (
+                    True
+                    if retry_channel == int(Var.MAIN_CHANNEL)
+                    else bool(await db.getAnimeMainPost(ani_id, str(ep_no)))
+                )
+                # A mapped-channel upload is unfinished until BOTH the dedicated
+                # episode card and its Main Channel join-request card exist.
+                if (
+                    all(episode_data.get(q) for q in required_qualities)
+                    and has_post
+                    and has_main_post
+                ):
                     continue
                 queue.append((title, link))
             except Exception as e:
