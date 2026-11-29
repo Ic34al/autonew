@@ -8177,17 +8177,21 @@ async def fetch_animes():
         candidate = normalize(rss_title)
         if not candidate:
             return False
+        rss_words = {
+            w for w in re.findall(r"[a-z0-9]+", str(rss_title).casefold())
+            if len(w) > 2 and not w.isdigit()
+        }
         for alias in aliases:
             target = normalize(alias)
-            if len(target) >= 5 and (target in candidate or candidate in target):
+            if target and target == candidate:
                 return True
-            # Permit a source/release suffix around the actual title, while
-            # requiring most meaningful title words to match.
-            words = set(re.findall(r"[a-z0-9]+", str(alias).casefold()))
-            words = {w for w in words if len(w) > 2 and not w.isdigit()}
-            rss_words = set(re.findall(r"[a-z0-9]+", str(rss_title).casefold()))
-            rss_words = {w for w in rss_words if len(w) > 2 and not w.isdigit()}
-            if words and len(words & rss_words) / len(words) >= 0.60:
+            # Require every meaningful word of a known schedule alias. Partial
+            # token overlap (the old 60% rule) could route unrelated shows.
+            words = {
+                w for w in re.findall(r"[a-z0-9]+", str(alias).casefold())
+                if len(w) > 2 and not w.isdigit()
+            }
+            if len(words) >= 2 and words.issubset(rss_words):
                 return True
         return False
 
@@ -8219,8 +8223,10 @@ async def fetch_animes():
         return int(match.group()) if match else None
 
     def published_today(entry, today):
-        stamp = getattr(entry, "published_parsed", None) or getattr(entry, "updated_parsed", None)
-        # No timestamp means we cannot prove this is a release from today.
+        # Only the original publication timestamp proves a new release.
+        # An RSS "updated" timestamp may change when an old torrent is edited
+        # or re-indexed, so it must never make an archive episode look new.
+        stamp = getattr(entry, "published_parsed", None)
         if not stamp:
             return False
         try:
@@ -8370,68 +8376,11 @@ async def fetch_animes():
                 *(getfeeds(url) for url in feed_urls),
                 return_exceptions=True
             )
-            # Replay persisted unfinished automatic uploads every scan, including
-            # episodes that have fallen out of the provider's current RSS window.
+            # Do not replay MongoDB resume tasks from prior days. A pending
+            # checkpoint is not proof that its release belongs to today's schedule.
+            # Failed uploads are retried only while their original RSS item is still
+            # present and passes today's publication-date + title + episode filters.
             recovered_links = set()
-            try:
-                pending_tasks = await db.getAnimeResumeTasks()
-                for pending_task in pending_tasks:
-                    pending_link = pending_task.get("torrent_url")
-                    pending_name = pending_task.get("name")
-                    if not pending_link or not pending_name:
-                        continue
-
-                    # Strict schedule-only recovery: never replay an old resume
-                    # task unless its anime AND episode are on today's schedule.
-                    pending_episode = extract_episode_number(pending_name)
-                    scheduled_match = None
-                    for scheduled_title, aliases, selected_channel, expected_episode in scheduled:
-                        if not title_matches(pending_name, aliases):
-                            continue
-                        if expected_episode is None or pending_episode is None:
-                            continue
-                        if pending_episode != expected_episode:
-                            continue
-                        scheduled_match = (scheduled_title, selected_channel)
-                        break
-                    if scheduled_match is None:
-                        continue
-
-                    recovered_links.add(pending_link)
-                    if retry_after.get(pending_link, 0) > asyncio.get_running_loop().time():
-                        continue
-                    try:
-                        await rep.report(
-                            f"Automatically recovering unfinished scheduled episode: {pending_name}",
-                            "info",
-                            log=False
-                        )
-                        scheduled_title, mapped_destination = scheduled_match
-                        recovered_result = await get_animes(
-                            pending_name,
-                            pending_link,
-                            destination_channel=mapped_destination
-                        )
-                        if recovered_result in ("uploaded", "already_published"):
-                            seen_links.add(pending_link)
-                            retry_after.pop(pending_link, None)
-                        else:
-                            retry_after[pending_link] = asyncio.get_running_loop().time() + 60
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as recovery_error:
-                        retry_after[pending_link] = asyncio.get_running_loop().time() + 60
-                        await rep.report(
-                            f"Automatic recovery failed; will retry: {pending_name} - {recovery_error}",
-                            "warning"
-                        )
-            except asyncio.CancelledError:
-                raise
-            except Exception as recovery_scan_error:
-                await rep.report(
-                    f"Could not read unfinished upload records; will retry next scan: {recovery_scan_error}",
-                    "error"
-                )
 
             eligible = []
             total_entries = 0
@@ -8579,8 +8528,9 @@ async def fetch_animes():
                 except asyncio.CancelledError:
                     raise
                 except Exception:
+                    retry_after[link] = asyncio.get_running_loop().time() + 60
                     await rep.report(
-                        f"Scheduled upload failed; will retry: {title}\n{format_exc()}",
+                        f"Scheduled upload failed; will retry after 60s: {title}\\n{format_exc()}",
                         "error"
                     )
                 finally:
@@ -9611,6 +9561,12 @@ async def get_animes(name, torrent, force=False, qualities_override=None, destin
                                 f"{type(current_encode_error).__name__}: {current_encode_error}"
                             )
                             out_path = None
+                            # FFEncoder may raise when /pause is toggled between
+                            # the pre-check and process launch. Treat this as a
+                            # defer, not a failed encode or a three-attempt retry.
+                            if ani_cache.get("global_pause") or "pause is active" in str(current_encode_error).casefold():
+                                paused_during_encode = True
+                                break
                         if encode_attempt < max_encode_attempts:
                             await editMessage(
                                 stat_msg,
