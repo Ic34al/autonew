@@ -8458,13 +8458,13 @@ async def fetch_animes():
                         continue
                     if retry_after.get(link, 0) > asyncio.get_running_loop().time():
                         continue
-                    # The schedule title + exact scheduled episode is the recovery
-                    # gate. Do not reject a missed release merely because its RSS
-                    # timestamp is yesterday, timezone-shifted, or absent.
-                    # Today's scheduled ongoing anime may be released as:
-                    # 1) Dual/Multi Audio, or 2) Japanese audio with English subs.
-                    # SubsPlease releases are Japanese audio + English subtitles
-                    # by default, even when the RSS title omits an explicit label.
+                    # Only releases published today in India are eligible.
+                    # Missing/invalid timestamps are not proof of a same-day release.
+                    if not published_today(entry, today):
+                        continue
+                    # Today's schedule must provide an exact episode number.
+                    # Never treat an unknown schedule episode as permission to
+                    # ingest an arbitrary older episode from the RSS backlog.
                     release_title = str(title)
                     dual_multi_audio = re.search(
                         r"(?i)(?:\bdual(?:[- ]audio)?\b|\bmulti(?:[- ]audio)?\b)",
@@ -8492,12 +8492,12 @@ async def fetch_animes():
                     for scheduled_title, aliases, selected_channel, expected_episode in scheduled:
                         if not title_matches(title, aliases):
                             continue
-                        if expected_episode is not None and rss_episode != expected_episode:
+                        if expected_episode is None or rss_episode != expected_episode:
+                            # Fail closed: unknown schedule episode or any older/newer
+                            # RSS episode is excluded from automatic scheduled uploads.
                             continue
-                        # If schedule has no episode number, a single numbered
-                        # release is still safe; batch/range releases were rejected above.
-                        # A valid /addanime mapping always wins, regardless of
-                        # whether the RSS source is SubsPlease or another sub feed.
+                        # Exact show + exact episode + today's publication date are
+                        # all required before an RSS item can enter the upload queue.
                         route_to_main = not bool(selected_channel)
                         eligible.append((
                             title, link, feed_url, scheduled_title,
@@ -8565,6 +8565,10 @@ async def fetch_animes():
                         )
                     elif result == "in_progress":
                         retry_after[link] = asyncio.get_running_loop().time() + 90
+                    elif result == "paused":
+                        # Do not mark the release seen; it will be reconsidered
+                        # after the global pause is lifted.
+                        retry_after.pop(link, None)
                     elif result == "metadata_unresolved":
                         # Metadata lookup failures are not torrent/encode failures.
                         # Back off for six hours to avoid flooding logs every scan.
@@ -9572,8 +9576,13 @@ async def get_animes(name, torrent, force=False, qualities_override=None, destin
 
                     out_path = None
                     encode_error = None
+                    paused_during_encode = False
                     max_encode_attempts = 3
                     for encode_attempt in range(1, max_encode_attempts + 1):
+                        if ani_cache.get("global_pause"):
+                            paused_during_encode = True
+                            encode_error = "Encoding deferred because /pause is active."
+                            break
                         await editMessage(
                             stat_msg,
                             f"<b>Encoding:</b> {name} — {qual}p "
@@ -9594,6 +9603,9 @@ async def get_animes(name, torrent, force=False, qualities_override=None, destin
                             encode_error = getattr(encoder, "last_error", None) or (
                                 f"FFmpeg produced no valid {qual}p output."
                             )
+                            if ani_cache.get("global_pause") or "pause is active" in str(encode_error).casefold():
+                                paused_during_encode = True
+                                break
                         except Exception as current_encode_error:
                             encode_error = (
                                 f"{type(current_encode_error).__name__}: {current_encode_error}"
@@ -9606,6 +9618,23 @@ async def get_animes(name, torrent, force=False, qualities_override=None, destin
                                 f"(attempt {encode_attempt + 1}/{max_encode_attempts})",
                             )
                             await asyncio.sleep(2 * encode_attempt)
+
+                    if paused_during_encode:
+                        # Keep the durable resume record, release locks, and let the
+                        # schedule scanner resume only after /pause is cleared.
+                        # A pause is not an encoding failure and must not trigger retries.
+                        try:
+                            await stat_msg.delete()
+                        except Exception:
+                            pass
+                        ani_cache["ongoing"].discard(episode_key)
+                        await rep.report(
+                            f"Encoding deferred for {name} ({qual}p): /pause is active; "
+                            "the scheduled episode remains queued for after resume.",
+                            "warning",
+                            log=False,
+                        )
+                        return "paused"
 
                     if not out_path or not ospath.exists(out_path) or ospath.getsize(out_path) <= 0:
                         raise RuntimeError(
