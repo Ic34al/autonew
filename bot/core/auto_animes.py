@@ -9485,25 +9485,57 @@ async def get_animes(name, torrent, force=False, qualities_override=None, destin
                 )
             except Exception as poster_error:
                 await rep.report(
-                    f"ANIME SOUL poster builder failed for '{cleaned_name}': {poster_error}",
-                    "error",
+                    f"ANIME SOUL poster builder failed for '{cleaned_name}': {poster_error}; "
+                    "creating a local branded fallback card.",
+                    "warning",
                 )
                 photo_path = None
-            # Never publish the generic 404 image or a stale thumbnail. If real
-            # artwork cannot be verified, stop before torrent download/encoding.
+
+            # Final fail-safe: never hold a valid episode because a remote poster,
+            # AniList artwork, or the styled-card builder failed. The builder above
+            # searches AniList, Kitsu and Jikan first; this local 16:9 card is the
+            # last fallback and contains the exact anime/episode identity.
+            from PIL import Image as PILImage, ImageDraw as PILImageDraw, ImageFont as PILImageFont
             if not photo_path or not ospath.isfile(photo_path) or ospath.getsize(photo_path) <= 0:
-                raise RuntimeError(
-                    f"Upload held for '{cleaned_name}': ANIME SOUL 16:9 thumbnail generation failed. "
-                    "The raw portrait poster is never used as a fallback."
-                )
-            # Fail closed if a future code path returns the source portrait
-            # instead of the designed 1600x900 ANIME SOUL card.
-            from PIL import Image as PILImage
+                os.makedirs(os.path.dirname(poster_path) or ".", exist_ok=True)
+                fallback = PILImage.new("RGB", (1600, 900), (12, 16, 30))
+                draw = PILImageDraw.Draw(fallback)
+                for x in range(1600):
+                    t = x / 1599
+                    draw.line((x, 0, x, 900),
+                              fill=(int(12 + 30*t), int(16 + 10*t), int(30 + 48*t)))
+                title_font = None
+                for font_path in (
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                    "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
+                ):
+                    try:
+                        title_font = PILImageFont.truetype(font_path, 58)
+                        break
+                    except Exception:
+                        pass
+                title_font = title_font or PILImageFont.load_default()
+                small_font = PILImageFont.load_default()
+                draw.rounded_rectangle((70, 70, 1530, 830), radius=42,
+                                       outline=(65, 105, 190), width=5)
+                draw.text((115, 260), "ANIME SOUL", font=title_font, fill=(255, 255, 255))
+                draw.text((115, 390), str(aniInfo.adata.get("title", {}).get("english")
+                         or aniInfo.adata.get("title", {}).get("romaji")
+                         or cleaned_name), font=title_font, fill=(220, 230, 255))
+                draw.text((120, 540),
+                          f"SEASON {aniInfo.pdata.get('anime_season') or '1'}  •  EPISODE {ep_no or '??'}",
+                          font=title_font, fill=(255, 220, 90))
+                draw.text((120, 700), "POSTER UNAVAILABLE • EPISODE UPLOAD",
+                          font=small_font, fill=(190, 205, 235))
+                fallback.save(poster_path, "JPEG", quality=92, optimize=True)
+                photo_path = poster_path
+
+            # Verify that the generated upload thumbnail is a real 16:9 image.
             with PILImage.open(photo_path) as generated_card:
                 if generated_card.size != (1600, 900):
                     raise RuntimeError(
-                        f"Invalid ANIME SOUL thumbnail size for '{cleaned_name}': "
-                        f"{generated_card.size}; expected 1600x900. Raw poster fallback disabled."
+                        f"Thumbnail fallback produced invalid dimensions for '{cleaned_name}': "
+                        f"{generated_card.size}; expected 1600x900."
                     )
             post_msg = None
             stat_msg = await bot.send_message(chat_id=Var.LOG_CHANNEL, text=f"<b>Processing:</b> {name}\nDownloading...")
