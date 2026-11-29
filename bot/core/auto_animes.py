@@ -8297,8 +8297,30 @@ async def fetch_animes():
                                     if results:
                                         media = results[0]
                                         titles = media.get("title") or {}
-                                        aliases.update(v for v in titles.values() if v)
-                                        aliases.update(v for v in (media.get("synonyms") or []) if v)
+
+                                        def _schedule_identity(value):
+                                            return re.sub(r"[^\\w]+", "", str(value or "").casefold())
+
+                                        # AniList search is fuzzy. Never trust its first
+                                        # result unless at least one canonical/native
+                                        # title actually identifies the schedule title.
+                                        schedule_identity = _schedule_identity(original)
+                                        verified_titles = [
+                                            value for value in titles.values() if value
+                                        ] + [
+                                            value for value in (media.get("synonyms") or [])
+                                            if value
+                                        ]
+                                        verified = bool(schedule_identity) and any(
+                                            _schedule_identity(value) == schedule_identity
+                                            for value in verified_titles
+                                        )
+                                        if verified:
+                                            aliases.update(verified_titles)
+                                        else:
+                                            alias_errors.append(
+                                                f"{original}: AniList result did not exactly match schedule title"
+                                            )
                         except Exception as alias_error:
                             alias_errors.append(f"{original}: {alias_error}")
                         alias_cache[cache_key] = aliases
@@ -8308,11 +8330,9 @@ async def fetch_animes():
                     # Check the exact schedule title and its base series title
                     # first. This is essential for short names such as "Ao Ashi",
                     # where token-overlap matching is intentionally conservative.
+                    # Do not strip season/subtitle words into a generic
+                    # franchise alias: that can make an older season look current.
                     direct_candidates = [original]
-                    try:
-                        direct_candidates.append(extract_base_anime_name(original))
-                    except Exception:
-                        pass
                     direct_candidates.extend(sorted(alias_cache[cache_key]))
                     for alias in direct_candidates:
                         alias_value = re.sub(r"\s+", " ", str(alias or "")).strip()
