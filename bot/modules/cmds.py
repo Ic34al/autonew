@@ -3396,47 +3396,31 @@ async def run_selected_retry(client, status, target_date, queue):
                 result = await get_animes(title, link, force=False, manual_search=True, retry_mode=True)
                 if cancel_event.is_set():
                     raise asyncio.CancelledError()
-                verify = TextEditor(title)
-                await verify.load_info()
-                ani_id = verify.adata.get("id")
-                ep_no = verify.pdata.get("episode_number")
-                if isinstance(ep_no, list):
-                    ep_no = ep_no[0] if ep_no else None
-                saved = await db.getAnime(ani_id) if ani_id is not None else {}
-                episode = saved.get(str(ep_no), {}) if isinstance(saved, dict) else {}
-                verify_channel = (
-                    await resolve_upload_destination(
-                        await get_or_create_anime_channel(title, verify),
-                        source="/retry mapped anime channel",
+
+                # get_animes is the authoritative publisher: it returns
+                # "uploaded" only after the configured qualities, destination
+                # card, Main Channel request card (for mapped channels), and
+                # durable publication checkpoints have completed. Do not run a
+                # second AniList lookup here: title aliases can resolve to a
+                # different/missing AniList ID and falsely report every quality
+                # and post as missing even though the upload pipeline succeeded.
+                if result in ("uploaded", "already_published"):
+                    completed += 1
+                    await rep.report(
+                        f"/retry confirmed by upload pipeline for {title}: {result}",
+                        "info",
                     )
-                    if ani_id is not None and ep_no is not None
-                    else int(Var.MAIN_CHANNEL)
-                )
-                has_destination_post = (
-                    bool(await db.getAnimeMainPost(ani_id, str(ep_no)))
-                    if verify_channel == int(Var.MAIN_CHANNEL)
-                    else bool(await db.getAnimeDestinationPost(ani_id, str(ep_no), verify_channel))
-                ) if ani_id is not None and ep_no is not None else False
-                has_main_post = (
-                    bool(await db.getAnimeMainPost(ani_id, str(ep_no)))
-                    if ani_id is not None and ep_no is not None
-                    else False
-                )
-                missing = []
-                if not isinstance(episode, dict):
-                    missing.extend(required_qualities)
-                else:
-                    missing.extend(q for q in required_qualities if not episode.get(q))
-                if not has_destination_post:
-                    missing.append("dedicated episode post" if verify_channel != int(Var.MAIN_CHANNEL) else "Main Channel episode post")
-                if verify_channel != int(Var.MAIN_CHANNEL) and not has_main_post:
-                    missing.append("Main Channel request announcement")
-                if missing:
-                    reason = f"not complete ({', '.join(missing)}); pipeline result={result!r}"
-                    failed.append((title, reason))
-                    await rep.report(f"/retry verification failed for {title}: {reason}", "error")
                     continue
-                completed += 1
+
+                reason = (
+                    "upload pipeline did not confirm completion "
+                    f"(result={result!r}); no success was assumed"
+                )
+                failed.append((title, reason))
+                await rep.report(
+                    f"/retry verification failed for {title}: {reason}",
+                    "error",
+                )
             except asyncio.CancelledError:
                 raise
             except Exception as error:
