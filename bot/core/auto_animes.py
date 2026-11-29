@@ -9755,12 +9755,21 @@ async def get_animes(name, torrent, force=False, qualities_override=None, destin
                                 announcement_markup = await build_anime_watch_markup(
                                     int(channel_to_use)
                                 )
-                                announcement_post = await bot.send_photo(
-                                    Var.MAIN_CHANNEL,
-                                    photo=photo_url,
-                                    caption=caption,
-                                    reply_markup=announcement_markup,
-                                )
+                                # Retry must use the same generated ANIME SOUL
+                                # 1600x900 artwork as the first publication. Never
+                                # replace the designed thumbnail with the raw poster.
+                                if not photo_path or not ospath.isfile(photo_path):
+                                    raise RuntimeError(
+                                        f"Generated ANIME SOUL thumbnail is unavailable for {name}; "
+                                        "refusing to publish a raw-poster fallback."
+                                    )
+                                with open(photo_path, "rb") as thumbnail_file:
+                                    announcement_post = await bot.send_photo(
+                                        Var.MAIN_CHANNEL,
+                                        photo=thumbnail_file,
+                                        caption=caption,
+                                        reply_markup=announcement_markup,
+                                    )
                                 if not announcement_post or not getattr(announcement_post, "id", None):
                                     raise RuntimeError(
                                         f"Main Channel request card was not confirmed for {name}."
