@@ -8943,13 +8943,33 @@ async def build_anime_soul_poster(anime_info, anime_name, output_path, episode_l
                 )
 
     if art is None:
+        # Artwork failure must never block a valid episode upload. Build a
+        # branded 16:9 fallback background from generated pixels (not a raw
+        # portrait poster and not a remote placeholder image).
         await rep.report(
-            f"ANIME SOUL thumbnail unavailable for '{title}': all actual artwork sources failed; "
-            f"last error: {last_art_error}",
+            f"ANIME SOUL artwork unavailable for '{title}'; using generated branded 16:9 fallback. "
+            f"Last artwork error: {last_art_error}",
             "warning",
             log=False,
         )
-        return None
+        W, H = 1600, 900
+        art = Image.new("RGB", (W, H), (12, 16, 30))
+        fallback_draw = ImageDraw.Draw(art)
+        for x in range(W):
+            blend = x / max(1, W - 1)
+            color = (
+                int(12 + 28 * blend),
+                int(16 + 8 * blend),
+                int(30 + 42 * blend),
+            )
+            fallback_draw.line((x, 0, x, H), fill=color)
+        # Subtle geometric accents keep the card intentional and readable.
+        for offset in range(-H, W, 180):
+            fallback_draw.line(
+                (offset, 0, offset + H, H),
+                fill=(38, 54, 92),
+                width=3,
+            )
 
     W, H = 1600, 900
     split_x = 690
