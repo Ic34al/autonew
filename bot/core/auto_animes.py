@@ -8287,72 +8287,96 @@ async def fetch_animes():
                     if cache_key not in alias_cache:
                         aliases = {original}
                         try:
-                            async with session.post(
-                                "https://graphql.anilist.co",
-                                json={"query": alias_query, "variables": {"search": original}},
-                            ) as response:
-                                if response.status == 200:
+                            def _schedule_tokens(value):
+                                return re.findall(r"[a-z0-9]+", str(value or "").casefold())
+
+                            def _schedule_identity(value):
+                                return re.sub(r"[^\w]+", "", str(value or "").casefold())
+
+                            # SubsPlease schedule labels append season markers that
+                            # AniList search often does not index (e.g. "Ao Ashi S2").
+                            # Search both the full label and a conservative base-title
+                            # variant; this lookup only supplies channel aliases. The
+                            # daily schedule remains the upload allow-list.
+                            base_title = re.sub(
+                                r"\s*(?:[-:：]?\s*)?(?:season\s*\d+|s\s*\d+|\d+(?:st|nd|rd|th)\s+season)\s*$",
+                                "",
+                                original,
+                                flags=re.IGNORECASE,
+                            ).strip(" -:：")
+                            search_variants = list(dict.fromkeys(
+                                value for value in (original, base_title) if value
+                            ))
+                            matched_media = None
+                            matched_names = []
+                            last_status = None
+                            for search_title in search_variants:
+                                async with session.post(
+                                    "https://graphql.anilist.co",
+                                    json={"query": alias_query, "variables": {"search": search_title}},
+                                ) as response:
+                                    last_status = response.status
+                                    if response.status != 200:
+                                        continue
                                     payload = await response.json(content_type=None)
-                                    results = payload.get("data", {}).get("Page", {}).get("media", [])
-
-                                    def _schedule_tokens(value):
-                                        return re.findall(r"[a-z0-9]+", str(value or "").casefold())
-
-                                    def _schedule_identity(value):
-                                        return re.sub(r"[^\w]+", "", str(value or "").casefold())
-
-                                    # SubsPlease often uses a short display title
-                                    # ("Yowaki Max") while AniList stores the full
-                                    # romanized title ("Yowaki MAX Reijou Nano ni...").
-                                    # Accept an ordered whole-word prefix, not arbitrary
-                                    # fuzzy overlap, and inspect all search results rather
-                                    # than blindly trusting the first fuzzy result.
-                                    schedule_tokens = _schedule_tokens(original)
-                                    schedule_identity = _schedule_identity(original)
-                                    matched_media = None
-                                    for candidate_media in results:
-                                        candidate_titles = candidate_media.get("title") or {}
-                                        candidate_names = [
-                                            value for value in candidate_titles.values() if value
-                                        ] + [
-                                            value for value in (candidate_media.get("synonyms") or [])
-                                            if value
-                                        ]
-                                        verified = False
-                                        for candidate_name in candidate_names:
-                                            candidate_identity = _schedule_identity(candidate_name)
-                                            candidate_tokens = _schedule_tokens(candidate_name)
-                                            if schedule_identity and candidate_identity == schedule_identity:
-                                                verified = True
-                                                break
-                                            if (
-                                                len(schedule_tokens) >= 2
-                                                and len(candidate_tokens) >= len(schedule_tokens)
-                                                and candidate_tokens[:len(schedule_tokens)] == schedule_tokens
-                                            ):
-                                                verified = True
-                                                break
-                                        if verified:
-                                            matched_media = candidate_media
+                                    results = payload.get("data", {}).get("Page", {}).get("media", []) or []
+                                schedule_tokens = _schedule_tokens(base_title or original)
+                                schedule_identity = _schedule_identity(base_title or original)
+                                schedule_set = {
+                                    token for token in schedule_tokens if len(token) > 1
+                                }
+                                for candidate_media in results:
+                                    candidate_titles = candidate_media.get("title") or {}
+                                    candidate_names = [
+                                        value for value in candidate_titles.values() if value
+                                    ] + [
+                                        value for value in (candidate_media.get("synonyms") or [])
+                                        if value
+                                    ]
+                                    verified = False
+                                    for candidate_name in candidate_names:
+                                        candidate_tokens = _schedule_tokens(candidate_name)
+                                        candidate_identity = _schedule_identity(candidate_name)
+                                        candidate_set = {
+                                            token for token in candidate_tokens if len(token) > 1
+                                        }
+                                        if schedule_identity and candidate_identity == schedule_identity:
+                                            verified = True
                                             break
+                                        # Accept a full base-title prefix, or a strong
+                                        # token match for translated/reordered official
+                                        # titles. Require at least 3 meaningful tokens
+                                        # for unordered matching to avoid generic hits.
+                                        if (
+                                            len(schedule_tokens) >= 2
+                                            and candidate_tokens[:len(schedule_tokens)] == schedule_tokens
+                                        ):
+                                            verified = True
+                                            break
+                                        if (
+                                            len(schedule_set) >= 3
+                                            and len(schedule_set & candidate_set) / len(schedule_set) >= 0.85
+                                        ):
+                                            verified = True
+                                            break
+                                    if verified:
+                                        matched_media = candidate_media
+                                        matched_names = candidate_names
+                                        break
+                                if matched_media:
+                                    break
 
-                                    if matched_media:
-                                        titles = matched_media.get("title") or {}
-                                        aliases.update(
-                                            value for value in titles.values() if value
-                                        )
-                                        aliases.update(
-                                            value for value in (matched_media.get("synonyms") or [])
-                                            if value
-                                        )
-                                    elif results:
-                                        alias_errors.append(
-                                            f"{original}: AniList results did not match exact title or ordered title prefix"
-                                        )
-                                    else:
-                                        alias_errors.append(
-                                            f"{original}: AniList returned no matching anime result"
-                                        )
+                            if matched_media:
+                                titles = matched_media.get("title") or {}
+                                aliases.update(value for value in titles.values() if value)
+                                aliases.update(value for value in (matched_media.get("synonyms") or []) if value)
+                            else:
+                                # AniList alias lookup is optional for uploads. Keep
+                                # the exact schedule title usable for mapping and do
+                                # not turn a metadata miss into an upload rejection.
+                                alias_errors.append(
+                                    f"{original}: AniList alias unavailable (HTTP {last_status}); using schedule title only"
+                                )
                         except Exception as alias_error:
                             alias_errors.append(f"{original}: {alias_error}")
                         alias_cache[cache_key] = aliases
