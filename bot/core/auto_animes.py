@@ -9392,7 +9392,10 @@ async def get_animes(name, torrent, force=False, qualities_override=None, destin
             poster_path = f"thumbs/anime_soul_{aniInfo.adata.get('id') or hashlib.md5(cleaned_name.encode()).hexdigest()}.jpg"
             try:
                 photo_path = await build_anime_soul_poster(
-                    aniInfo, cleaned_name, poster_path, artwork_override=photo_url
+                    aniInfo, cleaned_name, poster_path,
+                    episode_label=ep_no,
+                    info_card=False,
+                    artwork_override=photo_url,
                 )
             except Exception as poster_error:
                 await rep.report(
@@ -9404,9 +9407,18 @@ async def get_animes(name, torrent, force=False, qualities_override=None, destin
             # artwork cannot be verified, stop before torrent download/encoding.
             if not photo_path or not ospath.isfile(photo_path) or ospath.getsize(photo_path) <= 0:
                 raise RuntimeError(
-                    f"Upload held for '{cleaned_name}': no verified anime artwork thumbnail "
-                    "could be generated. No fallback/404 image will be posted."
+                    f"Upload held for '{cleaned_name}': ANIME SOUL 16:9 thumbnail generation failed. "
+                    "The raw portrait poster is never used as a fallback."
                 )
+            # Fail closed if a future code path returns the source portrait
+            # instead of the designed 1600x900 ANIME SOUL card.
+            from PIL import Image as PILImage
+            with PILImage.open(photo_path) as generated_card:
+                if generated_card.size != (1600, 900):
+                    raise RuntimeError(
+                        f"Invalid ANIME SOUL thumbnail size for '{cleaned_name}': "
+                        f"{generated_card.size}; expected 1600x900. Raw poster fallback disabled."
+                    )
             post_msg = None
             stat_msg = await bot.send_message(chat_id=Var.LOG_CHANNEL, text=f"<b>Processing:</b> {name}\nDownloading...")
             
