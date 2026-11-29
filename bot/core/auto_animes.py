@@ -8370,13 +8370,16 @@ async def fetch_animes():
                                 titles = matched_media.get("title") or {}
                                 aliases.update(value for value in titles.values() if value)
                                 aliases.update(value for value in (matched_media.get("synonyms") or []) if value)
-                            else:
+                            elif last_status != 200:
                                 # AniList alias lookup is optional for uploads. Keep
                                 # the exact schedule title usable for mapping and do
-                                # not turn a metadata miss into an upload rejection.
+                                # not turn an API/network failure into an upload rejection.
                                 alias_errors.append(
-                                    f"{original}: AniList alias unavailable (HTTP {last_status}); using schedule title only"
+                                    f"{original}: AniList alias API unavailable (HTTP {last_status}); using schedule title only"
                                 )
+                            # HTTP 200 with no verified match is a normal metadata
+                            # miss, not an operational warning. The exact daily
+                            # schedule title remains in aliases and stays eligible.
                         except Exception as alias_error:
                             alias_errors.append(f"{original}: {alias_error}")
                         alias_cache[cache_key] = aliases
