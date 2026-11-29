@@ -654,6 +654,22 @@ async def send_sticker_to_channel(channel, sticker_id=None, client=None):
         await rep.report(f"Priority sticker delivery failed for {channel}: {error}", "error")
         return None
 
+async def send_priority_sticker_with_retry(channel, sticker_id=None, attempts=3):
+    """Deliver the priority sticker reliably after a confirmed episode card."""
+    for attempt in range(1, max(1, int(attempts)) + 1):
+        message_id = await send_sticker_to_channel(channel, sticker_id)
+        if message_id:
+            return message_id
+        if attempt < attempts:
+            await asleep(min(5 * attempt, 15))
+    await rep.report(
+        f"Priority sticker remains undelivered to {channel} after {attempts} attempts; "
+        "the episode post is preserved and must not be duplicated.",
+        "error",
+    )
+    return None
+
+
 async def build_main_channel_announcement_caption(aniInfo, anime_name, episode_number, qualities, bold_title=True):
     """Build the exact established Main Channel caption with Telegram expandable synopsis."""
     import html
@@ -3041,7 +3057,7 @@ async def get_animes(name, torrent, force=False, qualities_override=None, destin
 
                 for sticker_target in dict.fromkeys(sticker_targets):
                     await asleep(max(0, getattr(Var, "STICKER_INTERVAL", 1)))
-                    await send_sticker_to_channel(
+                    await send_priority_sticker_with_retry(
                         sticker_target, getattr(Var, "STICKER_ID", None)
                     )
 
@@ -8173,24 +8189,49 @@ async def fetch_animes():
         value = re.sub(r"\s+-\s+\d{1,3}(?:v\d+)?\s*$", " ", value)
         return re.sub(r"[^a-z0-9]+", "", value)
 
+    def season_number(value):
+        text_value = str(value or "")
+        patterns = (
+            r"(?i)\bseason\s*0*(\d{1,2})\b",
+            r"(?i)\bs\s*0*(\d{1,2})(?:\s*[-._ ]*e\s*0*\d{1,3})?\b",
+            r"(?i)\b(\d{1,2})(?:st|nd|rd|th)\s+season\b",
+        )
+        for pattern in patterns:
+            match = re.search(pattern, text_value)
+            if match:
+                return int(match.group(1))
+        return None
+
     def title_matches(rss_title, aliases):
         candidate = normalize(rss_title)
         if not candidate:
             return False
+        rss_season = season_number(rss_title)
+        candidate_base = re.sub(
+            r"(?i)\b(?:season\s*0*\d{1,2}|s\s*0*\d{1,2}(?:\s*[-._ ]*e\s*0*\d{1,3})?|\d{1,2}(?:st|nd|rd|th)\s+season)\b",
+            " ", str(rss_title),
+        )
         rss_words = {
-            w for w in re.findall(r"[a-z0-9]+", str(rss_title).casefold())
+            w for w in re.findall(r"[a-z0-9]+", candidate_base.casefold())
             if len(w) > 2 and not w.isdigit()
         }
         for alias in aliases:
-            target = normalize(alias)
-            if target and target == candidate:
+            alias_season = season_number(alias)
+            if alias_season is not None and rss_season is not None and alias_season != rss_season:
+                continue
+            alias_base = re.sub(
+                r"(?i)\b(?:season\s*0*\d{1,2}|s\s*0*\d{1,2}|\d{1,2}(?:st|nd|rd|th)\s+season)\b",
+                " ", str(alias),
+            )
+            target = normalize(alias_base)
+            if target and target == normalize(candidate_base):
                 return True
-            # Require every meaningful word of a known schedule alias. Partial
-            # token overlap (the old 60% rule) could route unrelated shows.
             words = {
-                w for w in re.findall(r"[a-z0-9]+", str(alias).casefold())
+                w for w in re.findall(r"[a-z0-9]+", alias_base.casefold())
                 if len(w) > 2 and not w.isdigit()
             }
+            if alias_season is not None and rss_season is None:
+                continue
             if len(words) >= 2 and words.issubset(rss_words):
                 return True
         return False
@@ -9925,13 +9966,15 @@ async def get_animes(name, torrent, force=False, qualities_override=None, destin
                     if int(destination_channel) != int(Var.MAIN_CHANNEL):
                         sticker_targets.append(int(Var.MAIN_CHANNEL))
                 elif channel_to_use != int(Var.MAIN_CHANNEL):
-                    sticker_targets = [int(channel_to_use)]
+                    # Automatic mapped-channel uploads publish a full card in
+                    # the dedicated channel and a request card in Main. Brand both.
+                    sticker_targets = [int(channel_to_use), int(Var.MAIN_CHANNEL)]
                 else:
                     sticker_targets = [int(Var.MAIN_CHANNEL)]
 
                 for sticker_target in dict.fromkeys(sticker_targets):
                     await asleep(max(0, getattr(Var, "STICKER_INTERVAL", 1)))
-                    await send_sticker_to_channel(
+                    await send_priority_sticker_with_retry(
                         sticker_target, getattr(Var, "STICKER_ID", None)
                     )
 
