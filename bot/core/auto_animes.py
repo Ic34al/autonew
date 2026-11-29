@@ -9705,14 +9705,44 @@ async def get_animes(name, torrent, force=False, qualities_override=None, destin
                                 f"Existing episode post {existing_target_post} is unavailable "
                                 f"in destination {channel_to_use}; refusing to create a duplicate."
                             )
-                        await bot.edit_message_reply_markup(
-                            chat_id=int(channel_to_use),
-                            message_id=int(existing_target_post),
-                            reply_markup=markup,
-                        )
+                        try:
+                            await bot.edit_message_reply_markup(
+                                chat_id=int(channel_to_use),
+                                message_id=int(existing_target_post),
+                                reply_markup=markup,
+                            )
+                        except Exception as markup_error:
+                            # Telegram returns MESSAGE_NOT_MODIFIED when the
+                            # existing card already has the exact same keyboard.
+                            # That is an idempotent success, not a publish failure.
+                            if "MESSAGE_NOT_MODIFIED" not in str(markup_error).upper():
+                                raise
                         post_msg = existing_message
-                        # Dedicated-channel retries update the original card only.
-                        # They must not recreate a Main Channel episode announcement.
+
+                        # A prior attempt may have published the dedicated episode
+                        # card but failed before the Main Channel request card.
+                        # Resume only the missing Main announcement; never duplicate it.
+                        if int(channel_to_use) != int(Var.MAIN_CHANNEL):
+                            existing_main_post = await db.getAnimeMainPost(ani_id, ep_no)
+                            if not existing_main_post:
+                                announcement_markup = await build_anime_watch_markup(
+                                    int(channel_to_use)
+                                )
+                                announcement_post = await bot.send_photo(
+                                    Var.MAIN_CHANNEL,
+                                    photo=photo_url,
+                                    caption=caption,
+                                    reply_markup=announcement_markup,
+                                )
+                                if not announcement_post or not getattr(announcement_post, "id", None):
+                                    raise RuntimeError(
+                                        f"Main Channel request card was not confirmed for {name}."
+                                    )
+                                await db.saveAnimeMainPost(
+                                    ani_id, ep_no, announcement_post.id
+                                )
+                        # Existing dedicated card and any existing Main request card
+                        # are reused; retries never create duplicate posts.
                     except Exception as retry_post_error:
                         raise RuntimeError(
                             f"Could not safely update existing episode post for {name}: "
@@ -9755,22 +9785,43 @@ async def get_animes(name, torrent, force=False, qualities_override=None, destin
                                 await db.saveAnimeDedicatedPost(ani_id, ep_no, episode_post.id)
                                 await db.saveAnimeDestinationPost(ani_id, ep_no, destination_channel, episode_post.id)
                         elif channel_to_use != Var.MAIN_CHANNEL:
-                            # Automatic RSS releases with a saved anime-channel
-                            # mapping belong ONLY in that dedicated channel.
-                            # Do not mirror a second full episode card into Main.
+                            # Automatic RSS releases publish the full episode card
+                            # in the mapped anime channel AND a join-request card in
+                            # Main Channel. Checkpoint the dedicated post immediately
+                            # so a Main Channel failure can resume without duplication.
                             if photo_path and ospath.exists(photo_path):
                                 with open(photo_path, 'rb') as photo_file:
-                                    post_msg = await bot.send_photo(channel_to_use, photo=photo_file, caption=caption, reply_markup=markup)
+                                    episode_post = await bot.send_photo(channel_to_use, photo=photo_file, caption=caption, reply_markup=markup)
                             else:
-                                post_msg = await bot.send_photo(channel_to_use, photo=photo_url, caption=caption, reply_markup=markup)
-                            if not post_msg or not getattr(post_msg, "id", None):
+                                episode_post = await bot.send_photo(channel_to_use, photo=photo_url, caption=caption, reply_markup=markup)
+                            if not episode_post or not getattr(episode_post, "id", None):
                                 raise RuntimeError(
                                     f"Mapped anime channel {channel_to_use} did not confirm episode post for {name}."
                                 )
-                            await db.saveAnimeDedicatedPost(ani_id, ep_no, post_msg.id)
+                            await db.saveAnimeDedicatedPost(ani_id, ep_no, episode_post.id)
                             await db.saveAnimeDestinationPost(
-                                ani_id, ep_no, channel_to_use, post_msg.id
+                                ani_id, ep_no, channel_to_use, episode_post.id
                             )
+
+                            announcement_markup = await build_anime_watch_markup(
+                                int(channel_to_use)
+                            )
+                            if photo_path and ospath.exists(photo_path):
+                                with open(photo_path, 'rb') as photo_file:
+                                    post_msg = await bot.send_photo(
+                                        Var.MAIN_CHANNEL, photo=photo_file,
+                                        caption=caption, reply_markup=announcement_markup
+                                    )
+                            else:
+                                post_msg = await bot.send_photo(
+                                    Var.MAIN_CHANNEL, photo=photo_url,
+                                    caption=caption, reply_markup=announcement_markup
+                                )
+                            if not post_msg or not getattr(post_msg, "id", None):
+                                raise RuntimeError(
+                                    f"Main Channel request card was not confirmed for {name}."
+                                )
+                            await db.saveAnimeMainPost(ani_id, ep_no, post_msg.id)
                         elif photo_path and ospath.exists(photo_path):
                             with open(photo_path, 'rb') as photo_file:
                                 post_msg = await bot.send_photo(Var.MAIN_CHANNEL, photo=photo_file, caption=caption, reply_markup=markup)
@@ -9796,7 +9847,7 @@ async def get_animes(name, torrent, force=False, qualities_override=None, destin
                     )
 
                 # Persist the Main Channel post ID immediately after send succeeds.
-                if retry_mode and int(channel_to_use) != int(Var.MAIN_CHANNEL):
+                if retry_mode and existing_target_post and int(channel_to_use) != int(Var.MAIN_CHANNEL):
                     await db.saveAnimeDestinationPost(
                         ani_id, ep_no, int(channel_to_use), int(existing_target_post)
                     )
