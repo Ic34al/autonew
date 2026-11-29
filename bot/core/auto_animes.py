@@ -8299,7 +8299,7 @@ async def fetch_animes():
                                         titles = media.get("title") or {}
 
                                         def _schedule_identity(value):
-                                            return re.sub(r"[^\\w]+", "", str(value or "").casefold())
+                                            return re.sub(r"[^\w]+", "", str(value or "").casefold())
 
                                         # AniList search is fuzzy. Never trust its first
                                         # result unless at least one canonical/native
@@ -8327,11 +8327,9 @@ async def fetch_animes():
                     # Today's schedule is the allow-list. A dedicated channel
                     # mapping is optional; unmapped scheduled shows go to Main Channel.
                     selected_channel = None
-                    # Check the exact schedule title and its base series title
-                    # first. This is essential for short names such as "Ao Ashi",
-                    # where token-overlap matching is intentionally conservative.
-                    # Do not strip season/subtitle words into a generic
-                    # franchise alias: that can make an older season look current.
+                    # Check only the exact schedule title and aliases verified
+                    # against its AniList canonical/native title. Never strip season
+                    # or subtitle words into a generic franchise alias.
                     direct_candidates = [original]
                     direct_candidates.extend(sorted(alias_cache[cache_key]))
                     for alias in direct_candidates:
