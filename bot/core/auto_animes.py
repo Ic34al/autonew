@@ -8905,11 +8905,10 @@ async def build_anime_soul_poster(anime_info, anime_name, output_path, episode_l
 
     if not artwork_urls:
         await rep.report(
-            f"ANIME SOUL thumbnail unavailable for '{title}': no real artwork URL was supplied.",
+            f"ANIME SOUL artwork URL missing for '{title}'; using generated branded 16:9 fallback.",
             "warning",
             log=False,
         )
-        return None
 
     art = None
     last_art_error = None
