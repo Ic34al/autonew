@@ -8530,7 +8530,7 @@ async def fetch_animes():
                 except Exception:
                     retry_after[link] = asyncio.get_running_loop().time() + 60
                     await rep.report(
-                        f"Scheduled upload failed; will retry after 60s: {title}\\n{format_exc()}",
+                        f"Scheduled upload failed; will retry after 60s: {title}\n{format_exc()}",
                         "error"
                     )
                 finally:
