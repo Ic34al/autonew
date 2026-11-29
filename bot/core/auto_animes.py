@@ -2458,15 +2458,32 @@ async def build_anime_soul_poster(anime_info, anime_name, output_path, episode_l
                     continue
 
     if art is None:
+        # Last-resort artwork-independent card. Kitsu and Jikan have already
+        # been searched above; never attach an unrelated poster. Keep the
+        # valid torrent upload moving with a branded 16:9 title card instead.
         await rep.report(
-            f"ANIME SOUL thumbnail unavailable for '{title}': all real artwork sources "
-            f"were rejected; last error: {last_art_error}. "
-            f"External catalogue lookup: {locals().get('last_discovery_error', 'not needed')}. "
-            "Upload held; no placeholder posted.",
+            f"ANIME SOUL: no verified poster found for '{title}' "
+            f"(last artwork error: {last_art_error}); generating branded fallback card.",
             "warning",
             log=False,
         )
-        return None
+        W, H = 1600, 900
+        art = Image.new("RGB", (W, H), (12, 16, 30))
+        fallback_draw = ImageDraw.Draw(art)
+        for x in range(W):
+            blend = x / max(1, W - 1)
+            color = (
+                int(12 + 30 * blend),
+                int(16 + 10 * blend),
+                int(30 + 48 * blend),
+            )
+            fallback_draw.line((x, 0, x, H), fill=color)
+        for offset in range(-H, W, 180):
+            fallback_draw.line(
+                (offset, 0, offset + H, H),
+                fill=(42, 58, 96),
+                width=3,
+            )
 
     W, H = 1600, 900
     split_x = 690
