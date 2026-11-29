@@ -9854,7 +9854,17 @@ async def get_animes(name, torrent, force=False, qualities_override=None, destin
                 elif int(channel_to_use) == int(Var.MAIN_CHANNEL):
                     await db.saveAnimeMainPost(ani_id, ep_no, post_msg.id)
                 else:
-                    await db.saveAnimeDestinationPost(ani_id, ep_no, int(channel_to_use), post_msg.id)
+                    # Dedicated-channel publication branches persist the real
+                    # episode-card ID immediately after sending it. Here post_msg
+                    # may instead be the Main Channel request-card ID; never
+                    # overwrite the dedicated checkpoint with that different ID.
+                    saved_destination_post = await db.getAnimeDestinationPost(
+                        ani_id, ep_no, int(channel_to_use)
+                    )
+                    if not saved_destination_post:
+                        await db.saveAnimeDestinationPost(
+                            ani_id, ep_no, int(channel_to_use), post_msg.id
+                        )
                 for uploaded_qual in uploaded_qualities:
                     await db.saveAnime(ani_id, ep_no, uploaded_qual, post_msg.id)
 
