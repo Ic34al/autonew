@@ -9465,7 +9465,6 @@ async def get_animes(name, torrent, force=False, qualities_override=None, destin
                 photo_path = await build_anime_soul_poster(
                     aniInfo, cleaned_name, poster_path,
                     episode_label=ep_no,
-                    info_card=False,
                     artwork_override=photo_url,
                 )
             except Exception as poster_error:
