@@ -3262,9 +3262,15 @@ async def run_retry_for_date(client, status, target_date, anime_filter=None):
                 episode_data = saved.get(str(ep_no), {}) if isinstance(saved, dict) else {}
                 if not isinstance(episode_data, dict):
                     episode_data = {}
+                # /retry inspection is read-only. Do not create a Telegram
+                # channel just to decide whether an RSS item is unfinished.
+                retry_base = extract_base_anime_name(clean_anime_title(title))
+                retry_mapping = await db.get_anime_channel(retry_base)
+                if not retry_mapping:
+                    retry_mapping = await db.get_selected_anime_channel(retry_base)
                 retry_channel = await resolve_upload_destination(
-                    await get_or_create_anime_channel(title, info),
-                    source="/retry mapped anime channel",
+                    retry_mapping or int(Var.MAIN_CHANNEL),
+                    source="/retry existing anime channel mapping",
                 )
                 has_post = (
                     bool(await db.getAnimeMainPost(ani_id, str(ep_no)))
@@ -3286,7 +3292,10 @@ async def run_retry_for_date(client, status, target_date, anime_filter=None):
                     continue
                 queue.append((title, link))
             except Exception as e:
-                await rep.report(f"/retry could not inspect {title}: {e}", "warning")
+                await rep.report(
+                    f"/retry could not inspect {title}: {type(e).__name__}: {e}",
+                    "warning",
+                )
 
         if not queue:
             return await status.edit_text(
