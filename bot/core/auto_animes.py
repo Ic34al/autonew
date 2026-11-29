@@ -8207,6 +8207,16 @@ async def fetch_animes():
         if not candidate:
             return False
         rss_season = season_number(rss_title)
+        required_seasons = {
+            season_number(alias) for alias in aliases
+            if season_number(alias) is not None
+        }
+        # The daily schedule is authoritative: if it names a season, require
+        # that exact season in the RSS release, even when AniList synonyms omit it.
+        if required_seasons and (
+            len(required_seasons) != 1 or rss_season not in required_seasons
+        ):
+            return False
         candidate_base = re.sub(
             r"(?i)\b(?:season\s*0*\d{1,2}|s\s*0*\d{1,2}(?:\s*[-._ ]*e\s*0*\d{1,3})?|\d{1,2}(?:st|nd|rd|th)\s+season)\b",
             " ", str(rss_title),
