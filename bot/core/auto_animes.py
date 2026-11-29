@@ -9806,13 +9806,13 @@ async def get_animes(name, torrent, force=False, qualities_override=None, destin
                                     with open(photo_path, 'rb') as photo_file:
                                         post_msg = await bot.send_photo(destination_channel, photo=photo_file, caption=caption, reply_markup=markup)
                                 else:
-                                    post_msg = await bot.send_photo(destination_channel, photo=photo_url, caption=caption, reply_markup=markup)
+                                    raise RuntimeError("Designed ANIME SOUL thumbnail disappeared before publication; raw poster fallback is disabled.")
                             else:
                                 if photo_path and ospath.exists(photo_path):
                                     with open(photo_path, 'rb') as photo_file:
                                         episode_post = await bot.send_photo(destination_channel, photo=photo_file, caption=caption, reply_markup=markup)
                                 else:
-                                    episode_post = await bot.send_photo(destination_channel, photo=photo_url, caption=caption, reply_markup=markup)
+                                    raise RuntimeError("Designed ANIME SOUL thumbnail disappeared before publication; raw poster fallback is disabled.")
                                 if not episode_post or not getattr(episode_post, "id", None):
                                     raise RuntimeError(f"Selected anime channel did not confirm post for {name}.")
                                 if defer_main_announcement:
@@ -9827,7 +9827,7 @@ async def get_animes(name, torrent, force=False, qualities_override=None, destin
                                         with open(photo_path, 'rb') as photo_file:
                                             post_msg = await bot.send_photo(Var.MAIN_CHANNEL, photo=photo_file, caption=caption, reply_markup=announcement_markup)
                                     else:
-                                        post_msg = await bot.send_photo(Var.MAIN_CHANNEL, photo=photo_url, caption=caption, reply_markup=announcement_markup)
+                                        raise RuntimeError("Designed ANIME SOUL thumbnail disappeared before Main Channel publication; raw poster fallback is disabled.")
                                     if not post_msg or not getattr(post_msg, "id", None):
                                         raise RuntimeError(f"Main Channel join-request announcement failed for {name}.")
                                 await db.saveAnimeDedicatedPost(ani_id, ep_no, episode_post.id)
@@ -9841,7 +9841,7 @@ async def get_animes(name, torrent, force=False, qualities_override=None, destin
                                 with open(photo_path, 'rb') as photo_file:
                                     episode_post = await bot.send_photo(channel_to_use, photo=photo_file, caption=caption, reply_markup=markup)
                             else:
-                                episode_post = await bot.send_photo(channel_to_use, photo=photo_url, caption=caption, reply_markup=markup)
+                                raise RuntimeError("Designed ANIME SOUL thumbnail disappeared before publication; raw poster fallback is disabled.")
                             if not episode_post or not getattr(episode_post, "id", None):
                                 raise RuntimeError(
                                     f"Mapped anime channel {channel_to_use} did not confirm episode post for {name}."
@@ -9861,10 +9861,7 @@ async def get_animes(name, torrent, force=False, qualities_override=None, destin
                                         caption=caption, reply_markup=announcement_markup
                                     )
                             else:
-                                post_msg = await bot.send_photo(
-                                    Var.MAIN_CHANNEL, photo=photo_url,
-                                    caption=caption, reply_markup=announcement_markup
-                                )
+                                raise RuntimeError("Designed ANIME SOUL thumbnail disappeared before Main Channel publication; raw poster fallback is disabled.")
                             if not post_msg or not getattr(post_msg, "id", None):
                                 raise RuntimeError(
                                     f"Main Channel request card was not confirmed for {name}."
@@ -9874,7 +9871,7 @@ async def get_animes(name, torrent, force=False, qualities_override=None, destin
                             with open(photo_path, 'rb') as photo_file:
                                 post_msg = await bot.send_photo(Var.MAIN_CHANNEL, photo=photo_file, caption=caption, reply_markup=markup)
                         else:
-                            post_msg = await bot.send_photo(Var.MAIN_CHANNEL, photo=photo_url, caption=caption, reply_markup=markup)
+                            raise RuntimeError("Designed ANIME SOUL thumbnail disappeared before publication; raw poster fallback is disabled.")
                         last_publish_error = None
                         break
                     except FloodWait as flood:
