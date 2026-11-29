@@ -8294,33 +8294,65 @@ async def fetch_animes():
                                 if response.status == 200:
                                     payload = await response.json(content_type=None)
                                     results = payload.get("data", {}).get("Page", {}).get("media", [])
-                                    if results:
-                                        media = results[0]
-                                        titles = media.get("title") or {}
 
-                                        def _schedule_identity(value):
-                                            return re.sub(r"[^\w]+", "", str(value or "").casefold())
+                                    def _schedule_tokens(value):
+                                        return re.findall(r"[a-z0-9]+", str(value or "").casefold())
 
-                                        # AniList search is fuzzy. Never trust its first
-                                        # result unless at least one canonical/native
-                                        # title actually identifies the schedule title.
-                                        schedule_identity = _schedule_identity(original)
-                                        verified_titles = [
-                                            value for value in titles.values() if value
+                                    def _schedule_identity(value):
+                                        return re.sub(r"[^\w]+", "", str(value or "").casefold())
+
+                                    # SubsPlease often uses a short display title
+                                    # ("Yowaki Max") while AniList stores the full
+                                    # romanized title ("Yowaki MAX Reijou Nano ni...").
+                                    # Accept an ordered whole-word prefix, not arbitrary
+                                    # fuzzy overlap, and inspect all search results rather
+                                    # than blindly trusting the first fuzzy result.
+                                    schedule_tokens = _schedule_tokens(original)
+                                    schedule_identity = _schedule_identity(original)
+                                    matched_media = None
+                                    for candidate_media in results:
+                                        candidate_titles = candidate_media.get("title") or {}
+                                        candidate_names = [
+                                            value for value in candidate_titles.values() if value
                                         ] + [
-                                            value for value in (media.get("synonyms") or [])
+                                            value for value in (candidate_media.get("synonyms") or [])
                                             if value
                                         ]
-                                        verified = bool(schedule_identity) and any(
-                                            _schedule_identity(value) == schedule_identity
-                                            for value in verified_titles
-                                        )
+                                        verified = False
+                                        for candidate_name in candidate_names:
+                                            candidate_identity = _schedule_identity(candidate_name)
+                                            candidate_tokens = _schedule_tokens(candidate_name)
+                                            if schedule_identity and candidate_identity == schedule_identity:
+                                                verified = True
+                                                break
+                                            if (
+                                                len(schedule_tokens) >= 2
+                                                and len(candidate_tokens) >= len(schedule_tokens)
+                                                and candidate_tokens[:len(schedule_tokens)] == schedule_tokens
+                                            ):
+                                                verified = True
+                                                break
                                         if verified:
-                                            aliases.update(verified_titles)
-                                        else:
-                                            alias_errors.append(
-                                                f"{original}: AniList result did not exactly match schedule title"
-                                            )
+                                            matched_media = candidate_media
+                                            break
+
+                                    if matched_media:
+                                        titles = matched_media.get("title") or {}
+                                        aliases.update(
+                                            value for value in titles.values() if value
+                                        )
+                                        aliases.update(
+                                            value for value in (matched_media.get("synonyms") or [])
+                                            if value
+                                        )
+                                    elif results:
+                                        alias_errors.append(
+                                            f"{original}: AniList results did not match exact title or ordered title prefix"
+                                        )
+                                    else:
+                                        alias_errors.append(
+                                            f"{original}: AniList returned no matching anime result"
+                                        )
                         except Exception as alias_error:
                             alias_errors.append(f"{original}: {alias_error}")
                         alias_cache[cache_key] = aliases
